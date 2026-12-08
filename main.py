@@ -389,9 +389,8 @@ def analyze(text):
     # Стены
     clay, clad = found(t, CLAY), found(t, CLADDING)
     if clay and clad:
-        r["score"] -= 1
-        r["walls"] = "🟤 Мазанка в кирпичной облицовке"
-        r["notes"].append("⚠️ Проверить стены и фундамент")
+        r["walls"] = "🟤 Саман в кирпичной облицовке"
+        r["notes"].append("🟤 Саман в кирпиче: тёплый дом, если сухой — смотрите фундамент и низ стен")
         r["questions"].append(q["walls_clad"])
     elif clay:
         r["score"] -= 2
@@ -630,13 +629,23 @@ def ad_info(ad):
     if url.startswith("/"):
         url = "https://www.olx.ua" + url
 
+    price_value, currency = None, ""
+    for p in ad.get("params") or []:
+        if isinstance(p, dict) and p.get("key") == "price" and isinstance(p.get("value"), dict):
+            try:
+                price_value = float(p["value"].get("value"))
+            except (TypeError, ValueError):
+                price_value = None
+            currency = p["value"].get("currency") or ""
+
     title = str(ad.get("title") or "")
     description = strip_html(ad.get("description")).strip()
     description = re.sub(r"\n{3,}", "\n\n", description)
     text = "\n".join([title, description, params_text(ad.get("params"))])
     return {"id": str(ad.get("id")), "title": title, "price": price, "place": place,
             "photo": photo, "photos": photo_list, "tags": tags, "tag_keys": tag_keys,
-            "description": description,
+            "description": description, "price_value": price_value, "currency": currency,
+            "created": ad.get("created_time") or "",
             "url": url, "text": text}
 
 
@@ -725,6 +734,8 @@ def process_buttons(state):
                 want_best = True
             elif cmd in (FAV_BUTTON.lower(), "/fav"):
                 send_favorites(state)
+            elif cmd in (DIGEST_BUTTON.lower(), "/digest", "сводка"):
+                state["want_digest"] = True
             continue
         cq = u.get("callback_query")
         if not cq or str((cq.get("from") or {}).get("id")) != TG_CHAT:
@@ -776,7 +787,8 @@ def process_buttons(state):
 
 
 FAV_BUTTON = "⭐ Избранное"
-KEYBOARD = {"keyboard": [[{"text": "🏆 Лучшие"}, {"text": FAV_BUTTON}]],
+DIGEST_BUTTON = "📋 Сводка"
+KEYBOARD = {"keyboard": [[{"text": "🏆 Лучшие"}, {"text": FAV_BUTTON}], [{"text": DIGEST_BUTTON}]],
             "resize_keyboard": True, "is_persistent": True}
 
 
@@ -886,9 +898,9 @@ def tg_card(text, url, ad_id):
 
 def send_card(state, item, a):
     info = item["info"]
-    summary = ai_summary(info)
+    ai = AI_CACHE.get(info["id"])
     album = tg_album((info.get("photos") or [])[:getattr(config, "PHOTOS", 5)])
-    msg_id = tg_card(card(info, item["labels"], a, summary, ai=bool(summary)), info["url"], info["id"])
+    msg_id = tg_card(card(info, item["labels"], a, ai=ai), info["url"], info["id"])
     sent = state.setdefault("sent", {})
     sent[info["id"]] = {"url": info["url"], "text": info["text"][:2000], "title": info["title"],
                         "price": info["price"], "place": info["place"], "score": a["score"],
@@ -945,53 +957,171 @@ def rule_summary(a, info=None):
     return ". ".join(parts) + "."
 
 
-def ai_summary(info):
-    """Саммари от Claude (если в Secrets есть ANTHROPIC_API_KEY). None — если не получилось."""
-    global _ai_off
+AI_CACHE = {}          # id объявления -> результат разбора (кешируется в каталоге)
+_ai_used_this_run = 0
+
+
+AI_PROMPT = """Ты помогаешь семье выбрать дом в Украине. Им нужен дом, куда можно сразу заехать и жить:
+санузел (туалет) В доме, ванна или душ, вода заведена в дом, газ или нормальное отопление, свет,
+документы, крепкие стены и фундамент. Косметический ремонт допустим.
+
+Ниже — объявление (текст) и фото из него. Изучи И текст, И фото. Ничего не придумывай:
+если на фото и в тексте чего-то не видно — ставь "unknown". Отвечай по-русски.
+
+Верни ТОЛЬКО JSON такого вида, без markdown:
+{
+ "summary": "2–4 коротких предложения: что за дом и что важно для такой семьи; указывай источник — (текст), (фото) или (текст+фото)",
+ "toilet_inside": "yes|no|unknown",
+ "bath_or_shower": "yes|no|unknown",
+ "water_inside": "yes|no|unknown",
+ "gas": "inside|street|no|unknown",
+ "outdoor_toilet": "yes|no|unknown",
+ "condition": "good|livable|needs_repair|poor|unknown",
+ "photo_found": ["что важного видно на фото, коротко: «ванная с плиткой», «газовый котёл», «будка-туалет во дворе»"],
+ "contradictions": ["где текст и фото противоречат друг другу"],
+ "warnings": ["тревожное: трещины, сырость, плесень, провалы крыши, развалины"]
+}"""
+
+
+def _ai_month_cost(state):
+    return state.setdefault("ai_usage", {}).get(date.today().strftime("%Y-%m"), 0.0)
+
+
+def _ai_warn(state, text):
+    today = date.today().isoformat()
+    if state.setdefault("errors", {}).get("ai") != today:
+        tg_send("⚠️ " + text)
+        state["errors"]["ai"] = today
+
+
+def _fetch_photo(url):
+    small = re.sub(r";s=\d+x\d+", ";s=640x480", url)
+    try:
+        resp = cffi.get(small, impersonate="chrome", timeout=20)
+        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
+        if resp.status_code == 200 and ctype in ("image/jpeg", "image/png", "image/webp", "image/gif") \
+                and len(resp.content) < 3_000_000:
+            import base64
+            return {"type": "image", "source": {"type": "base64", "media_type": ctype,
+                                                "data": base64.b64encode(resp.content).decode()}}
+    except Exception as e:
+        print("Фото не скачалось:", type(e).__name__)
+    return None
+
+
+def ai_review(info, state, force=False):
+    """Разбор текста и фото Claude. Возвращает dict или None (нет ключа / лимит / ошибка)."""
+    global _ai_off, _ai_used_this_run
+    if info["id"] in AI_CACHE:
+        return AI_CACHE[info["id"]]
     if not AI_KEY or _ai_off:
         return None
+    if _ai_used_this_run >= getattr(config, "AI_MAX_PER_RUN", 25) and not force:
+        return None
+    if _ai_month_cost(state) >= getattr(config, "AI_MONTH_LIMIT_USD", 4.0):
+        if _ai_used_this_run == 0:
+            print("Лимит на Claude в этом месяце исчерпан")
+        _ai_off = True
+        return None
+    _ai_used_this_run += 1
+    content = []
+    for url in (info.get("photos") or [])[:getattr(config, "AI_PHOTOS", 8)]:
+        img = _fetch_photo(url)
+        if img:
+            content.append(img)
     tags = "\n".join(f"{n}: {v}" for n, v in info.get("tags", []))
-    prompt = (
-        "Это объявление о продаже дома в Украине. Семья ищет дом, куда можно сразу заехать и жить "
-        "(санузел в доме, газ/отопление, вода, свет, документы, крепкие стены и фундамент), "
-        "косметический ремонт допустим.\n"
-        "Напиши по-русски 2–3 коротких предложения: что за дом, что в нём есть, главные плюсы и минусы "
-        "для такой семьи. Пиши ТОЛЬКО то, что есть в тексте объявления, ничего не придумывай. "
-        "Если важного нет в тексте — так и скажи (например, «про воду не сказано»). "
-        "Без вступлений, без markdown.\n\n"
-        f"Заголовок: {info['title']}\nЦена: {info['price']}\nМесто: {info['place']}\n"
-        f"Параметры:\n{tags}\n\nОписание:\n{info.get('description', '')[:4000]}"
-    )
+    content.append({"type": "text", "text":
+                    f"{AI_PROMPT}\n\nФото приложено: {len(content)}.\n"
+                    f"Заголовок: {info['title']}\nЦена: {info['price']}\nМесто: {info['place']}\n"
+                    f"Параметры OLX:\n{tags}\n\nОписание:\n{(info.get('description') or '')[:4000]}"})
     try:
         resp = requests.post(
             "https://api.anthropic.com/v1/messages",
-            headers={"x-api-key": AI_KEY, "anthropic-version": "2023-06-01",
-                     "content-type": "application/json"},
-            json={"model": getattr(config, "AI_MODEL", "claude-haiku-5-5"), "max_tokens": 300,
-                  "messages": [{"role": "user", "content": prompt}]},
-            timeout=60)
-        if resp.status_code != 200:
-            print("Claude API:", resp.status_code, resp.text[:300])
-            if resp.status_code in (400, 401, 402, 403, 404):
-                _ai_off = True  # нет денег / лимит / неверный ключ — до конца запуска без AI
-            return None
-        data = resp.json()
-        text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
-        return text.strip() or None
-    except (requests.RequestException, ValueError) as e:
+            headers={"x-api-key": AI_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+            json={"model": getattr(config, "AI_MODEL", "claude-haiku-5-5"), "max_tokens": 800,
+                  "messages": [{"role": "user", "content": content}]},
+            timeout=90)
+    except requests.RequestException as e:
         print("Claude API:", type(e).__name__)
         return None
+    if resp.status_code != 200:
+        print("Claude API:", resp.status_code, resp.text[:300])
+        if resp.status_code in (400, 401, 402, 403, 404):
+            _ai_off = True
+            _ai_warn(state, f"Claude не отвечает (код {resp.status_code}): возможно, закончился баланс "
+                            f"или неверный ключ. Бот работает дальше без разбора фото.")
+        elif resp.status_code == 429:
+            _ai_off = True
+        return None
+    try:
+        data = resp.json()
+        u = data.get("usage") or {}
+        cost = (u.get("input_tokens", 0) * getattr(config, "AI_PRICE_IN", 0.10)
+                + u.get("output_tokens", 0) * getattr(config, "AI_PRICE_OUT", 0.50)) / 1_000_000
+        month = date.today().strftime("%Y-%m")
+        state["ai_usage"][month] = round(state["ai_usage"].get(month, 0.0) + cost, 5)
+        text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        res = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    except (ValueError, KeyError) as e:
+        print("Claude: не разобрал ответ", type(e).__name__)
+        return None
+    res = {k: res.get(k) for k in ("summary", "toilet_inside", "bath_or_shower", "water_inside", "gas",
+                                   "outdoor_toilet", "condition", "photo_found", "contradictions", "warnings")}
+    for k in ("photo_found", "contradictions", "warnings"):
+        res[k] = [str(x)[:160] for x in (res.get(k) or []) if x][:6]
+    res["summary"] = str(res.get("summary") or "")[:700]
+    res["photos_used"] = sum(1 for c in content if c["type"] == "image")
+    AI_CACHE[info["id"]] = res
+    return res
 
 
-def card(info, labels, a, summary=None, ai=False):
+def ai_delta(a, ai):
+    """Сколько баллов добавить/снять по разбору Claude."""
+    if not ai:
+        return 0
+    marks = " ".join(a["marks"])
+    d = 0
+    if ai.get("toilet_inside") == "yes":
+        d += 1 if "✅ Санузел в доме" in marks else 3
+    elif ai.get("toilet_inside") == "no" or ai.get("outdoor_toilet") == "yes":
+        d -= 2 if "✅ Санузел в доме" in marks else 0
+    if ai.get("bath_or_shower") == "yes":
+        d += 2
+    if ai.get("water_inside") == "yes":
+        d += 1 if "✅ Вода" in marks else 2
+    if ai.get("gas") == "inside" and "✅ Газ" not in marks:
+        d += 1
+    d += {"good": 2, "livable": 1, "needs_repair": -1, "poor": -3}.get(ai.get("condition"), 0)
+    d -= min(3, len(ai.get("contradictions") or []))
+    return max(-6, min(8, d))
+
+
+def with_ai(a, ai):
+    """Копия разбора с учётом Claude: баллы, пометки."""
+    if not ai:
+        return a
+    b = dict(a, notes=list(a["notes"]))
+    b["base_score"] = a["score"]
+    b["score"] = a["score"] + ai_delta(a, ai)
+    for c in ai.get("contradictions") or []:
+        b["notes"].append("⚠️ Расходится текст и фото: " + c)
+    for w in ai.get("warnings") or []:
+        b["notes"].append("⚠️ " + w)
+    return b
+
+
+def card(info, labels, a, summary=None, ai=None):
     e = html.escape
     hot = a["score"] >= config.HOT_SCORE
+    if ai and ai.get("summary"):
+        summary = ai["summary"]
     head = [
         ("🔥 " if hot else "🏠 ") + f"<b>{e(info['title'])}</b>",
         f"💰 {e(info['price'])}" + (f"  ·  📍 {e(info['place'])}" if info["place"] else ""),
         f"<b>Баллы: {a['score']}</b>  ·  🔎 {e(' + '.join(labels))}",
         "",
-        ("🤖 " if ai else "📝 ") + "<b>Кратко:</b> " + e(summary or rule_summary(a, info)),
+        (f"📷📝 <b>Кратко</b> (Claude, текст + {ai.get('photos_used', 0)} фото): " if ai and ai.get("summary")
+         else "📝 <b>Кратко:</b> ") + e(summary or rule_summary(a, info)),
         "",
         "   ".join(a["marks"]),
     ]
@@ -1000,6 +1130,8 @@ def card(info, labels, a, summary=None, ai=False):
     head.append(f"Стены: {e(a['walls'])}  ·  🏗️ Фундамент: {e(a['found'])}")
     for n in a["notes"]:
         head.append(e(n))
+    if ai and ai.get("photo_found"):
+        head.append("📷 <b>На фото:</b> " + e("; ".join(ai["photo_found"])))
     if info.get("tags"):
         head += ["", "🏷️ <b>Теги OLX:</b>"] + [f"• {e(n)}: {e(v)}" for n, v in info["tags"]]
     out = "\n".join(head)
@@ -1139,6 +1271,187 @@ def run_best(count, days):
     save_state(state)
 
 
+# ---------------------------------------------------------------------------
+#  Каталог (docs/listings.json → страница GitHub Pages) и «📋 Сводка»
+# ---------------------------------------------------------------------------
+LISTINGS_FILE = "docs/listings.json"
+LISTINGS_DAYS = 120          # дольше этого объявления в каталоге не держим
+MARK_SHORT = {"Санузел в доме": "санузел", "Газ/отопление": "газ", "Газ": "газ", "Вода": "вода",
+              "Свет": "свет", "Документы": "док."}
+
+
+def catalog_url():
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+        return f"https://{owner.lower()}.github.io/{name}/"
+    return getattr(config, "CATALOG_URL", "")
+
+
+def load_listings():
+    try:
+        with open(LISTINGS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        items = {r["id"]: r for r in data.get("items", [])}
+        for r in items.values():
+            if r.get("ai"):
+                AI_CACHE[r["id"]] = r["ai"]
+        return items, True
+    except (OSError, ValueError, KeyError):
+        return {}, False
+
+
+def save_listings(listings, state):
+    hidden = set(state.get("hidden", []))
+    favs = state.get("favorites", {})
+    cutoff = (datetime.now() - timedelta(days=LISTINGS_DAYS)).date().isoformat()
+    rows = []
+    for r in listings.values():
+        if r["id"] in hidden or (r.get("first_seen") or "9") < cutoff:
+            continue
+        r["fav"] = r["id"] in favs
+        rows.append(r)
+    rows.sort(key=lambda r: (r.get("first_seen") or "", r["id"]))
+    body = ",\n".join(json.dumps(r, ensure_ascii=False, sort_keys=True) for r in rows)
+    old = ""
+    try:
+        with open(LISTINGS_FILE, encoding="utf-8") as f:
+            old = f.read()
+    except OSError:
+        pass
+    if old and old.split("\n", 1)[-1] == body + "\n]}\n":
+        return                      # ничего не изменилось — не трогаем файл
+    os.makedirs(os.path.dirname(LISTINGS_FILE), exist_ok=True)
+    with open(LISTINGS_FILE, "w", encoding="utf-8") as f:
+        f.write('{"updated": ' + json.dumps(datetime.now().strftime("%Y-%m-%d %H:%M")) +
+                ', "hot": ' + str(config.HOT_SCORE) + ', "items": [\n' + body + "\n]}\n")
+
+
+def upsert_listing(listings, item, a, state, sent=False):
+    info = item["info"]
+    old = listings.get(info["id"], {})
+    labels = sorted(set(old.get("labels", [])) | set(item.get("labels", [])))
+    listings[info["id"]] = {
+        "id": info["id"], "title": info["title"], "url": info["url"],
+        "price": info["price"], "price_value": info.get("price_value"), "currency": info.get("currency", ""),
+        "place": info["place"], "labels": labels,
+        "photos": (info.get("photos") or [])[:8],
+        "created": (info.get("created") or item.get("created") or old.get("created") or "")[:10],
+        "first_seen": old.get("first_seen") or date.today().isoformat(),
+        "score": a["score"], "base_score": a.get("base_score", a["score"]),
+        "ai": AI_CACHE.get(info["id"]) or old.get("ai"),
+        "marks": a["marks"], "extras": a["extras"], "walls": a["walls"],
+        "found": a["found"], "notes": a["notes"], "summary": rule_summary(a, info),
+        "tags": info.get("tags") or [], "description": (info.get("description") or "")[:1500],
+        "sent": bool(old.get("sent") or sent), "digest": bool(old.get("digest")),
+    }
+
+
+def bootstrap_listings(listings, state, category_id):
+    """Один раз собирает в каталог всё подходящее за 90 дней (в т.ч. то, что уже было в чате)."""
+    items = collect_period(category_id, 90)
+    was_sent = set(state.get("shown", [])) | set(state.get("sent", {}))
+    hidden = set(state.get("hidden", []))
+    for ad_id, item in items.items():
+        if ad_id in hidden:
+            continue
+        a = analyze(item["info"]["text"])
+        if not a["hide"]:
+            upsert_listing(listings, item, a, state, sent=ad_id in was_sent)
+    state["listings_boot"] = True
+    print(f"Каталог: собрано {len(listings)} объявлений за 90 дней")
+
+
+def ai_backlog(listings, state):
+    """Разбирает Claude дома из каталога, которые ещё не разобраны (сначала лучшие)."""
+    if not AI_KEY:
+        return
+    todo = [r for r in listings.values() if not r.get("ai") and r["id"] not in AI_CACHE]
+    todo.sort(key=lambda r: r.get("base_score", r.get("score", 0)), reverse=True)
+    done = 0
+    for r in todo:
+        info = {"id": r["id"], "title": r["title"], "price": r["price"], "place": r["place"],
+                "photos": r.get("photos", []), "tags": r.get("tags", []), "description": r.get("description", "")}
+        ai = ai_review(info, state)
+        if not ai:
+            break
+        base = {"score": r.get("base_score", r.get("score", 0)), "marks": r.get("marks", []),
+                "notes": [n for n in r.get("notes", []) if not n.startswith("⚠️ Расходится")]}
+        b = with_ai(base, ai)
+        r.update(ai=ai, base_score=base["score"], score=b["score"], notes=b["notes"])
+        done += 1
+    if done:
+        left = sum(1 for r in listings.values() if not r.get("ai"))
+        print(f"Claude разобрал из каталога: {done}, осталось: {left}, "
+              f"потрачено в этом месяце ≈ ${_ai_month_cost(state):.2f}")
+
+
+def short_marks(r):
+    out = []
+    for m in r.get("marks", []):
+        icon, _, rest = m.partition(" ")
+        if icon == "🚽":
+            out.append("🚽двор")
+            continue
+        name = rest.split(" (")[0]
+        for k, v in MARK_SHORT.items():
+            if name.startswith(k) or (k == "Газ" and name.startswith("Отопление")):
+                out.append(icon + (v if k != "Газ" or name.startswith("Газ") else "отопл."))
+                break
+    return " ".join(out)
+
+
+def send_digest(state, listings):
+    hidden = set(state.get("hidden", []))
+    todo = [r for r in listings.values() if not r.get("digest") and r["id"] not in hidden]
+    todo.sort(key=lambda r: (r.get("score", 0), r.get("created", "")), reverse=True)
+    count = getattr(config, "DIGEST_COUNT", 30)
+    batch, left = todo[:count], max(0, len(todo) - count)
+    url = catalog_url()
+    link = f'\n🗂 <a href="{html.escape(url)}">Открыть каталог</a>' if url else ""
+    if not batch:
+        tg_api("sendMessage", {"chat_id": TG_CHAT, "reply_markup": KEYBOARD, "parse_mode": "HTML",
+                               "text": "📋 Всё просмотрено — новых домов в сводке нет." + link})
+        return
+    e = html.escape
+    lines = []
+    for r in batch:
+        hot = ("🔥" if r.get("score", 0) >= config.HOT_SCORE else "🏠") + ("📷" if r.get("ai") else "")
+        lines.append(f"{hot} <b>{r.get('score', 0)}</b> · <a href=\"{e(r['url'])}\">{e(r['title'][:60])}</a>\n"
+                     f"💰 {e(r['price'])} · 📍 {e(r['place'])}\n"
+                     f"{e(short_marks(r))}" + (f" · {e(r['walls'])}" if r.get("walls") and "❓" not in r["walls"] else ""))
+        r["digest"] = True
+    head = (f"📋 <b>Сводка: {len(batch)} лучших из {len(todo)}</b> (от лучших к худшим)\n"
+            f"Осталось после этих: {left}. Нажмите «{DIGEST_BUTTON}» ещё раз, чтобы получить следующие." + link)
+    chunks, cur = [], head
+    for i, ln in enumerate(lines):
+        if i and i % 15 == 0:
+            chunks.append(cur)
+            cur = ""
+        cur += ("\n\n" if cur else "") + ln
+    chunks.append(cur)
+    for ch in chunks:
+        tg_api("sendMessage", {"chat_id": TG_CHAT, "text": ch, "parse_mode": "HTML", "reply_markup": KEYBOARD,
+                               "link_preview_options": {"is_disabled": True}})
+        time.sleep(1)
+
+
+def announce_catalog(state):
+    url = catalog_url()
+    if not url or state.get("catalog_announced"):
+        return
+    res = tg_api("sendMessage", {"chat_id": TG_CHAT, "parse_mode": "HTML", "reply_markup": KEYBOARD,
+                                 "text": f"🗂 <b>Каталог всех домов</b>: фото, фильтры, сортировка по баллам.\n"
+                                         f"<a href=\"{html.escape(url)}\">{html.escape(url)}</a>\n\n"
+                                         f"Внизу появилась кнопка «{DIGEST_BUTTON}» — компактный список без фото."})
+    try:
+        tg_api("pinChatMessage", {"chat_id": TG_CHAT, "message_id": res["result"]["message_id"],
+                                  "disable_notification": True})
+    except (TypeError, KeyError):
+        pass
+    state["catalog_announced"] = True
+
+
 def main():
     if not TG_TOKEN or not TG_CHAT:
         print("Нет TELEGRAM_TOKEN или TELEGRAM_CHAT_ID в Secrets")
@@ -1162,6 +1475,12 @@ def main():
         if not first_run:
             save_state(state)
         sys.exit(1)
+
+    listings, have_listings = load_listings()
+    if not have_listings or not state.get("listings_boot"):
+        bootstrap_listings(listings, state, category_id)
+    seen |= set(listings)            # всё, что уже в каталоге, в чат как «новое» не шлём
+    fresh = {}                       # всё, что сейчас висит в поисках (для обновления каталога)
 
     for i, entry in enumerate(config.SEARCHES):
         label, url, opts = split_search(entry)
@@ -1189,6 +1508,8 @@ def main():
             if not passes(ad, opts):
                 continue
             info = ad_info(ad)
+            if info["url"] and info["id"] in listings:
+                fresh.setdefault(info["id"], {"info": info, "labels": []})["labels"].append(label)
             if info["id"] in seen or not info["url"]:
                 continue
             if info["id"] in new:
@@ -1207,8 +1528,22 @@ def main():
         if a["hide"]:
             print(f"Скрыто ({a['hide']}): {item['info']['title']}")
         else:
+            a = with_ai(a, ai_review(item["info"], state, force=True))
             results.append((a["score"], item, a))
     results.sort(key=lambda x: x[0], reverse=True)
+
+    for ad_id, item in fresh.items():          # обновить цену/фото у тех, что уже в каталоге
+        a = analyze(item["info"]["text"])
+        if not a["hide"]:
+            upsert_listing(listings, item, with_ai(a, AI_CACHE.get(ad_id)), state)
+    min_score = getattr(config, "MIN_SCORE", None)
+    quiet = [x for x in results if min_score is not None and x[0] < min_score]
+    loud = [x for x in results if min_score is None or x[0] >= min_score]
+    for score, item, a in quiet:
+        upsert_listing(listings, item, a, state)
+    if quiet:
+        print(f"Тихо в каталог (меньше {min_score} баллов): {len(quiet)}")
+    results = loud
 
     limit = config.FIRST_RUN_TOP if first_run else config.MAX_PER_RUN
     to_send = results[:limit]
@@ -1219,7 +1554,10 @@ def main():
 
     for score, item, a in to_send:
         send_card(state, item, a)
+        upsert_listing(listings, item, a, state, sent=True)
         time.sleep(1.2)
+    for score, item, a in results[limit:]:
+        upsert_listing(listings, item, a, state)
 
     if not first_run and len(results) > limit:
         tg_send(f"ℹ️ Ещё {len(results) - limit} новых объявлений с меньшими баллами не показаны.")
@@ -1227,6 +1565,11 @@ def main():
     state["seen"].extend(new.keys())
     if want_best:
         send_best(state, category_id, getattr(config, "BEST_COUNT", 20), getattr(config, "BEST_DAYS", 90))
+    ai_backlog(listings, state)
+    announce_catalog(state)
+    if state.pop("want_digest", False):
+        send_digest(state, listings)
+    save_listings(listings, state)
     save_state(state)
     print(f"Новых: {len(new)}, отправлено: {len(to_send)}")
 
