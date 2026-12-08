@@ -15,7 +15,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,13 +31,14 @@ jobs:
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
       - name: Save seen ads
         if: always()
         run: |
           git config user.name "olx-bot"
           git config user.email "olx-bot@users.noreply.github.com"
-          for f in seen.json archive.csv errors.txt favorites.csv best_cache.json; do
+          for f in seen.json archive.csv errors.txt favorites.csv best_cache.json docs/listings.json; do
             if [ -f "$f" ]; then git add "$f"; fi
           done
           git diff --cached --quiet || git commit -m "update bot data"
