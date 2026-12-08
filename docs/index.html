@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Дома · каталог</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f1ea;--card:#fff;--ink:#1d1b16;--mute:#6b665b;--line:#e2dccf;
+--accent:#2f6b4f;--ok:#2f7d4f;--bad:#b3412e;--warn:#c47a12;--hot:#d2501c}
+@media(prefers-color-scheme:dark){:root{--bg:#14130f;--card:#1f1d18;--ink:#eee9dd;--mute:#a39d8f;--line:#35322a;
+--accent:#7cc39c;--ok:#6fcb93;--bad:#ef8a75;--warn:#f0b35a;--hot:#ff8a55}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:12px max(4vw,14px)}
+h1{margin:0 0 8px;font-size:22px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar input[type=search],.bar select{font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+.bar input[type=search]{flex:1 1 200px}
+.chk{display:inline-flex;gap:6px;align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:var(--card);font-size:14px;cursor:pointer;user-select:none}
+.chk input{margin:0}
+#info{color:var(--mute);font-size:14px;margin-top:6px}
+main{padding:16px max(4vw,14px) 60px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.card.seen{opacity:.55}
+.ph{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;aspect-ratio:4/3;background:var(--line)}
+.ph img{flex:0 0 100%;width:100%;height:100%;object-fit:cover;scroll-snap-align:start}
+.ph .none{margin:auto;color:var(--mute)}
+.body{padding:12px 14px 14px;display:flex;flex-direction:column;gap:8px;flex:1}
+.top{display:flex;gap:10px;align-items:flex-start}
+.score{flex:none;min-width:44px;text-align:center;font-weight:700;font-size:18px;padding:4px 8px;border-radius:10px;background:var(--line)}
+.score.hot{background:var(--hot);color:#fff}
+.t{font-weight:600;line-height:1.3}
+.t a{color:inherit;text-decoration:none}
+.meta{color:var(--mute);font-size:14px}
+.price{font-weight:700;color:var(--ink);white-space:nowrap}
+.marks{display:flex;flex-wrap:wrap;gap:6px}
+.m{font-size:13px;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
+.m.ok{color:var(--ok);border-color:currentColor}.m.bad{color:var(--bad);border-color:currentColor}
+.m.warn{color:var(--warn);border-color:currentColor}.m.q{color:var(--mute)}
+.sum{font-size:14px}
+.notes{font-size:13px;color:var(--warn)}
+details{font-size:14px;border-top:1px solid var(--line);padding-top:6px}
+summary{cursor:pointer;color:var(--accent)}
+details p{white-space:pre-wrap;margin:6px 0 0}
+.acts{display:flex;gap:8px;margin-top:auto;padding-top:6px}
+.acts a,.acts button{flex:1;font:inherit;font-size:14px;min-height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer;text-align:center;text-decoration:none;display:flex;align-items:center;justify-content:center}
+.acts a{background:var(--accent);color:var(--card);border-color:var(--accent);flex:1.2;font-weight:600}
+.acts button.on{background:var(--ink);color:var(--bg)}
+#more{display:block;margin:0 auto 40px;font:inherit;padding:10px 22px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.empty{grid-column:1/-1;text-align:center;color:var(--mute);padding:40px}
+@media(max-width:700px){header{position:static}.chk{font-size:13px;padding:5px 9px}h1{font-size:20px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Дома · каталог</h1>
+  <div class="bar">
+    <input id="q" type="search" placeholder="Поиск: город, слово из описания…">
+    <select id="reg"><option value="">Все области</option></select>
+    <select id="sort">
+      <option value="score">Сначала лучшие</option>
+      <option value="new">Сначала новые</option>
+    </select>
+  </div>
+  <div class="bar" style="margin-top:8px">
+    <label class="chk"><input type="checkbox" id="fT"> Санузел в доме</label>
+    <label class="chk"><input type="checkbox" id="fW"> Вода</label>
+    <label class="chk"><input type="checkbox" id="fG"> Газ / отопление</label>
+    <label class="chk"><input type="checkbox" id="fB"> Кирпич / саман в кирпиче</label>
+    <label class="chk"><input type="checkbox" id="fA"> Проверено по фото</label>
+    <label class="chk"><input type="checkbox" id="fS" checked> Скрыть просмотренные</label>
+    <label class="chk"><input type="checkbox" id="fF"> Только ⭐</label>
+    <label class="chk"><input type="checkbox" id="fH"> Показать скрытые</label>
+  </div>
+  <div id="info">Загружаю…</div>
+</header>
+<main id="list"></main>
+<button id="more" hidden>Показать ещё</button>
+<script>
+{
+const KEY = "olxcat:v1";
+let S = {seen: {}, fav: {}, hide: {}};
+try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $ = id => document.getElementById(id);
+let ALL = [], HOT = 15, shown = 0, view = [];
+const PAGE = 30;
+
+const region = r => (r.labels && r.labels[0] ? r.labels[0].split(" · ")[0] : "") || (r.place || "").split(", ").pop();
+const has = (r, re) => (r.marks || []).some(m => m.startsWith("✅") && re.test(m));
+const cls = m => m.startsWith("✅") ? "ok" : m.startsWith("✖") ? "bad" : (m.startsWith("🟠") || m.startsWith("🚽")) ? "warn" : "q";
+const dmy = s => s ? s.slice(8, 10) + "." + s.slice(5, 7) : "";
+
+function card(r) {
+  const ph = (r.photos || []).map((p, i) =>
+    `<img src="${esc(p)}" alt="" loading="${i ? "lazy" : "eager"}" referrerpolicy="no-referrer">`).join("")
+    || `<span class="none">нет фото</span>`;
+  const marks = (r.marks || []).map(m => `<span class="m ${cls(m)}">${esc(m)}</span>`).join("");
+  const walls = r.walls && !r.walls.includes("❓") ? `<span class="m q">${esc(r.walls)}</span>` : "";
+  const tags = (r.tags || []).map(t => `${esc(t[0])}: ${esc(t[1])}`).join("\n");
+  const fav = S.fav[r.id] || r.fav;
+  return `<article class="card${S.seen[r.id] ? " seen" : ""}" data-id="${esc(r.id)}">
+    <div class="ph">${ph}</div>
+    <div class="body">
+      <div class="top"><div class="score${r.score >= HOT ? " hot" : ""}">${esc(r.score)}</div>
+        <div><div class="t"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a></div>
+        <div class="meta"><span class="price">${esc(r.price)}</span> · ${esc(r.place)}${r.created ? " · " + dmy(r.created) : ""}</div></div></div>
+      <div class="marks">${marks}${walls}</div>
+      ${r.ai && r.ai.summary
+        ? `<div class="sum"><b>📷📝 Claude</b> <span class="meta">(текст + ${esc(r.ai.photos_used || 0)} фото)</span>: ${esc(r.ai.summary)}</div>`
+          + ((r.ai.photo_found || []).length ? `<div class="sum"><b>На фото:</b> ${r.ai.photo_found.map(esc).join("; ")}</div>` : "")
+        : (r.summary ? `<div class="sum">${esc(r.summary)}</div>` : "")}
+      ${(r.notes || []).length ? `<div class="notes">${r.notes.map(esc).join("<br>")}</div>` : ""}
+      ${r.description ? `<details><summary>Описание</summary><p>${esc(r.description)}</p></details>` : ""}
+      ${tags ? `<details><summary>Теги OLX</summary><p>${tags}</p></details>` : ""}
+      <div class="acts">
+        <a href="${esc(r.url)}" target="_blank" rel="noopener">На OLX ↗</a>
+        <button data-a="fav" class="${fav ? "on" : ""}" aria-label="В избранное">⭐</button>
+        <button data-a="seen" class="${S.seen[r.id] ? "on" : ""}">Смотрела</button>
+        <button data-a="hide" class="${S.hide[r.id] ? "on" : ""}">Скрыть</button>
+      </div>
+    </div></article>`;
+}
+
+function apply() {
+  const q = $("q").value.trim().toLowerCase(), reg = $("reg").value;
+  view = ALL.filter(r => {
+    if (!$("fH").checked && S.hide[r.id]) return false;
+    if ($("fS").checked && S.seen[r.id]) return false;
+    if ($("fF").checked && !(S.fav[r.id] || r.fav)) return false;
+    if (reg && region(r) !== reg) return false;
+    if ($("fT").checked && !has(r, /Санузел в доме/)) return false;
+    if ($("fW").checked && !has(r, /Вода/)) return false;
+    if ($("fG").checked && !has(r, /Газ|Отопление/)) return false;
+    if ($("fB").checked && !/Кирпич|кирпич/.test(r.walls || "")) return false;
+    if ($("fA").checked && !r.ai) return false;
+    if (q && !(r.title + " " + r.place + " " + (r.description || "")).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const s = $("sort").value;
+  view.sort((a, b) => s === "new"
+    ? (b.created || b.first_seen || "").localeCompare(a.created || a.first_seen || "")
+    : (b.score - a.score) || (b.created || "").localeCompare(a.created || ""));
+  shown = 0;
+  $("list").innerHTML = "";
+  more();
+}
+
+function more() {
+  const part = view.slice(shown, shown + PAGE);
+  shown += part.length;
+  $("list").insertAdjacentHTML("beforeend", part.map(card).join(""));
+  if (!view.length) $("list").innerHTML = `<div class="empty">Ничего не найдено — ослабьте фильтры.</div>`;
+  $("more").hidden = shown >= view.length;
+  $("info").textContent = `Показано ${shown} из ${view.length} (всего в каталоге ${ALL.length})` + (window.UPD ? ` · обновлено ${window.UPD}` : "");
+}
+
+$("list").addEventListener("click", e => {
+  const b = e.target.closest("button[data-a]");
+  if (!b) return;
+  const id = b.closest(".card").dataset.id, a = b.dataset.a;
+  if (S[a][id]) delete S[a][id]; else S[a][id] = 1;
+  save();
+  b.classList.toggle("on", !!S[a][id]);
+  if (a === "seen") b.closest(".card").classList.toggle("seen", !!S.seen[id]);
+  if (a === "hide" && S.hide[id] && !$("fH").checked) b.closest(".card").remove();
+});
+$("more").addEventListener("click", more);
+for (const id of ["q", "reg", "sort", "fT", "fW", "fG", "fB", "fA", "fS", "fF", "fH"]) $(id).addEventListener("input", apply);
+
+fetch("listings.json", {cache: "no-store"}).then(r => r.json()).then(d => {
+  ALL = d.items || [];
+  HOT = d.hot || 15;
+  window.UPD = d.updated;
+  const regs = [...new Set(ALL.map(region).filter(Boolean))].sort();
+  $("reg").insertAdjacentHTML("beforeend", regs.map(x => `<option>${esc(x)}</option>`).join(""));
+  apply();
+}).catch(() => { $("info").textContent = "Не удалось загрузить данные. Бот ещё не создал каталог — подождите следующую проверку."; });
+}
+</script>
+</body>
+</html>
